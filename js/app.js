@@ -1,0 +1,55 @@
+// Grantha: app shell and hash router.
+import { renderLibrary } from './library.js';
+import { openReader } from './reader.js';
+import { renderStats } from './stats.js';
+import { renderMore } from './more.js';
+import { $, $$, ICONS } from './ui.js';
+
+const view = $('#view');
+const tabbar = $('#tabbar');
+let closeReader = null;
+let routing = Promise.resolve();
+
+tabbar.innerHTML = `
+  <a href="#/library" data-tab="library">${ICONS.library}<span>Library</span></a>
+  <a href="#/stats" data-tab="stats">${ICONS.stats}<span>Analysis</span></a>
+  <a href="#/more" data-tab="more">${ICONS.settings}<span>More</span></a>`;
+
+export function nav(hash) {
+  if (location.hash === hash) route();
+  else location.hash = hash;
+}
+
+async function doRoute() {
+  const [, name = 'library', arg] = (location.hash || '#/library').split('/');
+  if (closeReader) {
+    const c = closeReader;
+    closeReader = null;
+    await c();
+  }
+  view.scrollTop = 0;
+  document.body.classList.toggle('reading', name === 'read');
+  $$('[data-tab]', tabbar).forEach(a => a.classList.toggle('on', a.dataset.tab === name));
+  view.className = `view view-${name}`;
+  if (name === 'read' && arg) closeReader = await openReader(view, arg, nav);
+  else if (name === 'stats') await renderStats(view, nav);
+  else if (name === 'more') await renderMore(view);
+  else await renderLibrary(view, nav);
+}
+
+function route() {
+  routing = routing.then(doRoute).catch(err => {
+    console.error(err);
+    view.innerHTML = `<div class="empty"><h2>Something went wrong</h2><p class="muted small">${String(err.message || err)}</p><a class="btn" href="#/library">Back to library</a></div>`;
+  });
+}
+
+window.addEventListener('hashchange', route);
+route();
+
+// Ask the browser to keep our storage (granted automatically for home-screen apps on iOS).
+if (navigator.storage?.persist) navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); });
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW registration failed', err));
+}
