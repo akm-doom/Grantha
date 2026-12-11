@@ -1,9 +1,9 @@
 // Grantha: app shell and hash router.
-import { renderLibrary } from './library.js';
+import { renderLibrary, addPdfs } from './library.js';
 import { openReader } from './reader.js';
 import { renderStats } from './stats.js';
 import { renderMore } from './more.js';
-import { $, $$, ICONS } from './ui.js';
+import { $, $$, ICONS, toast } from './ui.js';
 import { migrate } from './migrate.js';
 import { startAutoSync, onSyncData, onSyncStatus, syncStatusLine } from './sync.js';
 
@@ -47,6 +47,40 @@ function route() {
 }
 
 window.addEventListener('hashchange', route);
+
+// ---- drag and drop PDFs onto the window (Mac, Windows, iPad) ----
+const dropZone = document.createElement('div');
+dropZone.id = 'drop';
+dropZone.hidden = true;
+dropZone.innerHTML = '<div class="drop-card"><div class="drop-icon">PDF</div><div class="drop-t">Drop to add to your library</div><div class="muted small">One or more PDFs</div></div>';
+document.body.appendChild(dropZone);
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragenter', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  dropZone.hidden = false;
+  requestAnimationFrame(() => dropZone.classList.add('on'));
+});
+addEventListener('dragover', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+const hideDrop = () => { dragDepth = 0; dropZone.classList.remove('on'); setTimeout(() => { if (!dragDepth) dropZone.hidden = true; }, 200); };
+addEventListener('dragleave', e => { if (hasFiles(e) && --dragDepth <= 0) hideDrop(); });
+addEventListener('drop', async e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  hideDrop();
+  const files = [...e.dataTransfer.files];
+  const pdfs = files.filter(f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name));
+  if (!pdfs.length) { toast(files.length === 1 ? 'That is not a PDF' : 'None of those are PDFs'); return; }
+  if (pdfs.length < files.length) toast(`Skipping ${files.length - pdfs.length} file(s) that are not PDFs`);
+  const onLibrary = (location.hash || '#/library').startsWith('#/library');
+  await addPdfs(() => { if (onLibrary) route(); else location.hash = '#/library'; }, pdfs);
+});
 
 // Re-draw the library / analysis when data from another device arrives.
 onSyncData(() => {

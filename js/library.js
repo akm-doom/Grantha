@@ -31,8 +31,9 @@ function titleFromFile(name) {
 
 // ---------- Adding PDFs ----------
 
-export async function addPdfs(onDone) {
-  const files = await pickFile('application/pdf,.pdf', true);
+// files: PDFs dropped on the window; without them, the file picker opens.
+export async function addPdfs(onDone, files = null) {
+  files ||= await pickFile('application/pdf,.pdf', true);
   if (!files.length) return;
   const existing = await db.getAllBooks();
   let added = 0;
@@ -175,7 +176,7 @@ export async function renderLibrary(root, nav) {
       <div class="empty">
         ${ICONS.book}
         <h2>Your shelf is empty</h2>
-        <p class="muted">Add a PDF from the Files app. It is stored on this device only.</p>
+        <p class="muted">Add a PDF from the Files app, or drag PDFs onto this window on a computer.</p>
         <button class="btn primary" id="empty-add">Add a PDF</button>
       </div>` : shown.length === 0 ? `
       <div class="empty"><p class="muted">No books with this status.</p></div>` : `
