@@ -59,6 +59,24 @@ onSyncData(() => {
 });
 onSyncStatus(() => { const el = $('#sync-line'); if (el) el.textContent = syncStatusLine(); });
 
+// Home Screen apps on some iOS versions get a viewport shorter than the screen
+// (by about the status-bar height), so anything fixed to the bottom floats above
+// a dead strip. Measure the shortfall and let the CSS stretch down by it.
+function fixViewport() {
+  const standalone = navigator.standalone === true;
+  let gap = 0;
+  if (standalone) {
+    const portrait = innerHeight >= innerWidth;
+    const full = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    const g = full - innerHeight;
+    if (g > 0 && g <= 120) gap = g;
+  }
+  document.documentElement.style.setProperty('--vfix', gap + 'px');
+}
+fixViewport();
+addEventListener('resize', fixViewport);
+addEventListener('orientationchange', () => setTimeout(fixViewport, 300));
+
 migrate()
   .catch(err => console.error('Upgrade step failed', err))
   .then(() => { route(); startAutoSync(); });

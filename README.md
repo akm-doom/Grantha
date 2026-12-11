@@ -60,6 +60,15 @@ How it works:
 3. Open Grantha from the Home Screen and add your PDFs there.
    (Safari and the Home Screen app keep separate storage.)
 
+## Install on Android, Windows or Mac
+
+- **Android:** open the link in **Chrome**, then menu ⋮ → **Add to Home screen** (or **Install app**).
+- **Windows:** open the link in **Edge** or **Chrome**, then click the install icon at the right of the address bar
+  (or menu → **Apps → Install Grantha**). It opens in its own window and appears in the Start menu.
+- **Mac:** in **Safari**, File → **Add to Dock**; or in Chrome, the install icon in the address bar.
+
+Each installed copy is a separate "device" for sync and for the by-device analysis.
+
 ## Run it on your computer
 
 It is plain HTML, CSS and JavaScript with no build step.

@@ -78,7 +78,8 @@ async function importOne(file, existing) {
     if (t && t.length > 2 && !/\.(docx?|pdf|indd|tex)$/i.test(t) && !/^untitled/i.test(t)) title = t;
     author = (meta?.info?.Author || '').trim();
   } catch { /* metadata is optional */ }
-  const cover = await renderPageToBlob(pdf, 1, 480);
+  let cover = null;
+  try { cover = await renderPageToBlob(pdf, 1, 480); } catch (err) { console.warn('Cover render failed', err); }
   const now = Date.now();
   const book = {
     id,
@@ -94,7 +95,7 @@ async function importOne(file, existing) {
     maxPage: 0,
     status: 'plan',
     cover,
-    coverRev: now,
+    coverRev: cover ? now : 0,
     coverSource: 'page',
     coverPage: 1,
     finishedAt: 0,
@@ -218,6 +219,37 @@ export async function renderLibrary(root, nav) {
     btn.addEventListener('click', () => { if (!longPressed) nav(`#/read/${btn.dataset.open}`); });
   });
   $$('[data-edit]', root).forEach(btn => btn.onclick = () => openBookSheet(btn.dataset.edit, refresh, nav));
+
+  fillMissingCovers(books.filter(b => !b.cover && local.has(b.id)), refresh);
+}
+
+// Any book without a cover gets its first page, as soon as its PDF is on this device.
+// coverRev 1 keeps a cover chosen on another device ahead of this default when syncing.
+const coverTried = new Set();
+let coverBusy = false;
+async function fillMissingCovers(books, refresh) {
+  const todo = books.filter(b => !coverTried.has(b.id));
+  if (!todo.length || coverBusy) return;
+  coverBusy = true;
+  let made = 0;
+  try {
+    for (const b of todo) {
+      coverTried.add(b.id);
+      try {
+        const file = await db.getFile(b.id);
+        if (!file) continue;
+        const pdf = await openPdf(new Uint8Array(await file.arrayBuffer()));
+        const cover = await renderPageToBlob(pdf, 1, 480);
+        await pdf.destroy();
+        const fresh = await db.getBook(b.id);
+        if (!fresh || fresh.cover || !cover) continue;
+        Object.assign(fresh, { cover, coverRev: 1, coverSource: 'page', coverPage: 1 });
+        await db.putBook(fresh);
+        made++;
+      } catch (err) { console.warn('Default cover failed', b.title, err); }
+    }
+  } finally { coverBusy = false; }
+  if (made && (!location.hash || location.hash.startsWith('#/library'))) refresh();
 }
 
 // ---------- Book options sheet ----------

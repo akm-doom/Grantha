@@ -14,6 +14,10 @@
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --tab-h: 58px;
+  /* Home Screen fix: some iOS versions make the app's viewport shorter than the
+     screen (by the status-bar height), leaving a gap under the tab bar. app.js
+     measures the gap and stretches bottom-anchored layers down by it. */
+  --vfix: 0px;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   -webkit-text-size-adjust: 100%;
 }
@@ -40,7 +44,7 @@ h3 { font-size: 19px; margin-bottom: 10px; }
 
 /* ---------- shell ---------- */
 .view {
-  position: fixed; inset: 0;
+  position: fixed; inset: 0; bottom: calc(0px - var(--vfix));
   overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: calc(var(--safe-top) + 12px) 16px calc(var(--tab-h) + var(--safe-bottom) + 24px);
 }
@@ -48,7 +52,7 @@ h3 { font-size: 19px; margin-bottom: 10px; }
 body.reading .tabbar { display: none; }
 
 .tabbar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  position: fixed; left: 0; right: 0; bottom: calc(0px - var(--vfix)); z-index: 20;
   display: flex; justify-content: space-around;
   height: calc(var(--tab-h) + var(--safe-bottom)); padding-bottom: var(--safe-bottom);
   background: rgba(18, 17, 16, 0.86);
@@ -135,7 +139,7 @@ body.reading .tabbar { display: none; }
 .empty p { max-width: 300px; margin: 0 0 8px; }
 
 /* ---------- sheets ---------- */
-.sheet-wrap { position: fixed; inset: 0; z-index: 50; }
+.sheet-wrap { position: fixed; inset: 0; bottom: calc(0px - var(--vfix)); z-index: 50; }
 .sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.55); opacity: 0; transition: opacity 0.22s; }
 .sheet {
   position: absolute; left: 0; right: 0; bottom: 0; max-height: 88vh; overflow-y: auto;
@@ -195,16 +199,16 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 /* ---------- toast ---------- */
 #toast {
-  position: fixed; left: 50%; bottom: calc(var(--tab-h) + var(--safe-bottom) + 16px); z-index: 80;
+  position: fixed; left: 50%; bottom: calc(var(--tab-h) + var(--safe-bottom) + 16px - var(--vfix)); z-index: 80;
   transform: translate(-50%, 20px); opacity: 0; pointer-events: none; transition: all 0.2s;
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 600;
   max-width: calc(100vw - 32px); text-align: center;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
-body.reading #toast { bottom: calc(var(--safe-bottom) + 84px); }
+body.reading #toast { bottom: calc(var(--safe-bottom) + 84px - var(--vfix)); }
 
 /* ---------- reader ---------- */
-.reader { position: fixed; inset: 0; background: #000; outline: none; }
+.reader { position: fixed; inset: 0; bottom: calc(0px - var(--vfix)); background: #000; outline: none; }
 .reader[data-bg="grey"] { background: #2a2a2a; }
 .reader[data-bg="white"] { background: #f4f4f4; }
 .r-stage { position: absolute; inset: 0; }
