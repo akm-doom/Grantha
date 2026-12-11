@@ -57,6 +57,39 @@ export async function addPdfs(onDone, files = null) {
   onDone && onDone();
 }
 
+// The + button: a sheet with a drop box. Drop PDFs on it, or tap it to choose files.
+export function openAddSheet(onDone) {
+  const touch = matchMedia('(hover: none)').matches;
+  const s = sheet(`
+    <h3>Add PDFs</h3>
+    <button class="dropbox" id="dz" type="button">
+      <span class="dropbox-icon">${ICONS.plus}</span>
+      <span class="dropbox-t">${touch ? 'Tap to choose PDFs' : 'Drop PDFs here'}</span>
+      <span class="muted small">${touch ? 'from Files, iCloud Drive or Downloads' : 'or click to choose from your computer'}</span>
+    </button>
+    <p class="muted tiny">You can add several at once. The first page becomes the cover; you can change it later.</p>`);
+  const dz = $('#dz', s.el);
+  const take = files => { s.close(); addPdfs(onDone, files); };
+  dz.onclick = async () => {
+    const files = await pickFile('application/pdf,.pdf', true);
+    if (files.length) take(files);
+  };
+  let depth = 0;
+  dz.addEventListener('dragenter', e => { e.preventDefault(); depth++; dz.classList.add('over'); });
+  dz.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  dz.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; dz.classList.remove('over'); } });
+  dz.addEventListener('drop', e => {
+    e.preventDefault();
+    e.stopPropagation(); // handled here, not by the whole-window drop
+    dz.classList.remove('over');
+    depth = 0;
+    const files = [...e.dataTransfer.files];
+    if (!files.length) return;
+    dz.classList.add('got');
+    setTimeout(() => take(files), 250);
+  });
+}
+
 async function importOne(file, existing) {
   const buf = await file.arrayBuffer();
   const hash = await sha256Hex(buf);
@@ -199,8 +232,8 @@ export async function renderLibrary(root, nav) {
   `;
 
   const refresh = () => renderLibrary(root, nav);
-  $('#add-btn', root).onclick = () => addPdfs(refresh);
-  $('#empty-add', root)?.addEventListener('click', () => addPdfs(refresh));
+  $('#add-btn', root).onclick = () => openAddSheet(refresh);
+  $('#empty-add', root)?.addEventListener('click', () => openAddSheet(refresh));
   $('#sort', root).onchange = e => { prefs.sort = e.target.value; refresh(); };
   $$('[data-filter]', root).forEach(b => b.onclick = () => { prefs.filter = b.dataset.filter; refresh(); });
   $('.continue', root)?.addEventListener('click', () => nav(`#/read/${cont.id}`));

@@ -56,9 +56,11 @@ dropZone.innerHTML = '<div class="drop-card"><div class="drop-icon">PDF</div><di
 document.body.appendChild(dropZone);
 let dragDepth = 0;
 const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+const sheetDropBox = () => document.querySelector('.dropbox');
 addEventListener('dragenter', e => {
   if (!hasFiles(e)) return;
   e.preventDefault();
+  if (sheetDropBox()) return; // the Add PDFs sheet is open: its own box takes the drop
   dragDepth++;
   dropZone.hidden = false;
   requestAnimationFrame(() => dropZone.classList.add('on'));
@@ -69,7 +71,7 @@ addEventListener('dragover', e => {
   e.dataTransfer.dropEffect = 'copy';
 });
 const hideDrop = () => { dragDepth = 0; dropZone.classList.remove('on'); setTimeout(() => { if (!dragDepth) dropZone.hidden = true; }, 200); };
-addEventListener('dragleave', e => { if (hasFiles(e) && --dragDepth <= 0) hideDrop(); });
+addEventListener('dragleave', e => { if (hasFiles(e) && !sheetDropBox() && --dragDepth <= 0) hideDrop(); });
 addEventListener('drop', async e => {
   if (!hasFiles(e)) return;
   e.preventDefault();

@@ -1,6 +1,6 @@
 // Service worker: caches the app so it opens with no internet.
 // Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = 'grantha-v6';
+const VERSION = 'grantha-v7';
 const ASSETS = [
   './',
   './index.html',
