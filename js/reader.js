@@ -5,6 +5,7 @@ import { openPdf, renderPageToCanvas } from './pdf.js';
 import { $, $$, esc, h, toast, sheet, ICONS } from './ui.js';
 import { getDevice } from './device.js';
 import { isConnected, syncNow, downloadPdf } from './sync.js';
+import { createMarks } from './marks.js';
 
 const IDLE_LIMIT_MS = 5 * 60 * 1000; // no touch/scroll for 5 min = you stopped reading
 const PAGE_COUNTS_AFTER_S = 3;       // a page counts as "read" after 3 s on screen
@@ -127,6 +128,8 @@ export async function openReader(root, id, nav) {
           <div class="r-name">${esc(book.title)}</div>
           <div class="muted tiny" id="r-sub"></div>
         </div>
+        <button class="icon-btn" id="r-addnote" aria-label="Add a sticky note">${ICONS.addNote}</button>
+        <button class="icon-btn" id="r-notes" aria-label="Highlights and notes">${ICONS.notes}<span class="badge-n" id="r-count" hidden></span></button>
         <button class="icon-btn" id="r-settings" aria-label="Reader settings">${ICONS.sliders}</button>
       </header>
       <footer class="r-bottom">
@@ -213,6 +216,20 @@ export async function openReader(root, id, nav) {
   $('#r-back', root).onclick = () => nav('#/library');
   $('#r-settings', root).onclick = () => openSettings();
 
+  // ---- highlights and sticky notes ----
+  const countEl = $('#r-count', root);
+  const marks = createMarks({
+    book,
+    readerEl,
+    pageEl: p => (vert ? vert.els[p] : paged ? paged.pageEl(p) : null),
+    current: () => current,
+    reveal: (p, y) => (vert ? vert.reveal(p, y) : goTo(p)),
+    onCount: n => { countEl.hidden = !n; countEl.textContent = n > 99 ? '99+' : n; },
+    poke: () => tracker.poke(),
+  });
+  $('#r-addnote', root).onclick = () => marks.addNote();
+  $('#r-notes', root).onclick = () => marks.openList();
+
   let sliderDragging = false;
   slider.addEventListener('input', () => {
     sliderDragging = true;
@@ -275,6 +292,7 @@ export async function openReader(root, id, nav) {
     function release(p) {
       const c = els[p].querySelector('canvas');
       if (c) { c.width = c.height = 0; c.remove(); }
+      marks.detachPage(p);
       rendered.delete(p);
     }
     function schedule(p) {
@@ -291,6 +309,7 @@ export async function openReader(root, id, nav) {
         el.querySelector('canvas')?.remove();
         el.appendChild(canvas);
         rendered.set(p, w);
+        await marks.attachPage(p, el, page, w);
       });
     }
     function setSize(p, w, hgt) {
@@ -319,6 +338,7 @@ export async function openReader(root, id, nav) {
       requestAnimationFrame(() => {
         ticking = false;
         if (vert === state) setCurrent(pageAtCenter(), true);
+        marks.layout();
       });
     };
     stage.addEventListener('scroll', onScroll, { passive: true });
@@ -326,6 +346,11 @@ export async function openReader(root, id, nav) {
     const state = {
       els,
       goTo(p) { stage.scrollTop = els[p].offsetTop; setCurrent(p); },
+      // bring height y (0..1) of page p to about a third of the screen
+      reveal(p, y) {
+        stage.scrollTop = Math.max(0, els[p].offsetTop + y * els[p].offsetHeight - stage.clientHeight * 0.35);
+        setCurrent(p);
+      },
       rerender() { rendered.clear(); want.forEach(schedule); },
       applySize(p, w, hgt) { setSize(p, w, hgt); },
       setWidth(pct) {
@@ -354,6 +379,7 @@ export async function openReader(root, id, nav) {
     const inner = box.firstChild;
     let zoom = 1;
     let shownPage = 0;
+    let pageWrap = null;
     let seq = 0;
 
     async function show(p, keepZoom = false) {
@@ -368,17 +394,27 @@ export async function openReader(root, id, nav) {
       const canvas = document.createElement('canvas');
       await queueRender(() => renderPageToCanvas(page, canvas, cssW));
       if (mySeq !== seq || paged !== state) { canvas.width = canvas.height = 0; return; }
-      canvas.style.width = `${cssW}px`;
-      canvas.style.height = `${vp.height * fit * zoom}px`;
-      const old = inner.querySelector('canvas');
-      if (old) { old.width = old.height = 0; old.remove(); }
-      inner.appendChild(canvas);
+      const wrap = h(`<div class="p-page" data-page="${p}"></div>`);
+      wrap.style.width = `${cssW}px`;
+      wrap.style.height = `${vp.height * fit * zoom}px`;
+      wrap.appendChild(canvas);
+      const old = inner.querySelector('.p-page');
+      if (old) {
+        const oc = old.querySelector('canvas');
+        if (oc) { oc.width = oc.height = 0; }
+        marks.detachPage(+old.dataset.page);
+        old.remove();
+      }
+      inner.appendChild(wrap);
+      pageWrap = wrap;
       box.classList.toggle('zoomed', zoom > 1);
       shownPage = p;
       if (!keepZoom) { box.scrollTop = 0; box.scrollLeft = mode === 'rtl' ? box.scrollWidth : 0; }
       // warm up the next page so turning is quick
       const nxt = p + 1;
       if (nxt <= N) getPage(nxt);
+      await marks.attachPage(p, wrap, page, cssW);
+      marks.layout();
     }
 
     const next = () => { if (current < N) { setCurrent(current + 1); show(current); } else toast('Last page'); };
@@ -395,12 +431,14 @@ export async function openReader(root, id, nav) {
       const dx = e.clientX - down.x, dy = e.clientY - down.y;
       const dt = Date.now() - down.t;
       down = null;
+      if (window.getSelection()?.isCollapsed === false) return; // selecting text, not turning
       if (zoom === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 600) {
         // finger moves left -> the page on the right comes in
         if (dx < 0) forward(); else backward();
         return;
       }
       if (Math.abs(dx) > 10 || Math.abs(dy) > 10 || dt > 500) return;
+      if (marks.handleTap(e.clientX, e.clientY)) return;
       const r = stage.getBoundingClientRect();
       const fx = (e.clientX - r.left) / r.width;
       if (fx < 0.3) { showUI(false); backward(); return; }
@@ -422,11 +460,12 @@ export async function openReader(root, id, nav) {
     };
     stage.addEventListener('pointerdown', onDown);
     stage.addEventListener('pointerup', onUp);
-    const onBoxScroll = () => tracker.poke();
+    const onBoxScroll = () => { tracker.poke(); marks.layout(); };
     box.addEventListener('scroll', onBoxScroll, { passive: true });
 
     const state = {
       goTo(p) { setCurrent(p); show(p); },
+      pageEl(p) { return shownPage === p && pageWrap?.isConnected ? pageWrap : null; },
       rerender() { if (shownPage) show(current, true); },
       next, prev, forward, backward,
       destroy() {
@@ -435,6 +474,7 @@ export async function openReader(root, id, nav) {
         box.removeEventListener('scroll', onBoxScroll);
         const c = inner.querySelector('canvas');
         if (c) { c.width = c.height = 0; }
+        if (shownPage) marks.detachPage(shownPage);
       },
     };
     paged = state;
@@ -456,7 +496,7 @@ export async function openReader(root, id, nav) {
   const onStageUp = e => {
     if (mode !== 'vertical' || !vDown) return;
     const moved = Math.hypot(e.clientX - vDown.x, e.clientY - vDown.y);
-    if (moved < 8 && Date.now() - vDown.t < 400) showUI(!uiVisible);
+    if (moved < 8 && Date.now() - vDown.t < 400 && !marks.handleTap(e.clientX, e.clientY)) showUI(!uiVisible);
     vDown = null;
   };
   stage.addEventListener('pointerdown', onStageDown);
@@ -464,7 +504,8 @@ export async function openReader(root, id, nav) {
 
   const onKey = e => {
     tracker.poke();
-    if (e.key === 'Escape') return nav('#/library');
+    if (e.target.closest?.('textarea, input')) return;
+    if (e.key === 'Escape') return marks.escape() || nav('#/library');
     if (paged) {
       if (e.key === 'ArrowRight') paged.forward();
       if (e.key === 'ArrowLeft') paged.backward();
@@ -480,6 +521,7 @@ export async function openReader(root, id, nav) {
     resizeTimer = setTimeout(() => {
       if (vert) { const p = current; vert.rerender(); vert.goTo(p); }
       if (paged) paged.rerender();
+      marks.layout();
     }, 250);
   };
   window.addEventListener('resize', onResize);
@@ -565,6 +607,7 @@ export async function openReader(root, id, nav) {
     window.removeEventListener('resize', onResize);
     stage.removeEventListener('pointerdown', onStageDown);
     stage.removeEventListener('pointerup', onStageUp);
+    marks.destroy();
     vert?.destroy();
     paged?.destroy();
     await tracker.stop();

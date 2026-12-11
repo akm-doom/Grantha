@@ -23,7 +23,7 @@ export async function renderMore(root) {
   const books = await db.getAllBooks();
 
   root.innerHTML = `
-    <header class="topbar"><div><h1>More</h1><div class="muted small">Grantha · phase 1</div></div></header>
+    <header class="topbar"><div><h1>More</h1><div class="muted small">Grantha · phase 2</div></div></header>
 
     ${isStandalone() ? '' : `
     <section class="panel">

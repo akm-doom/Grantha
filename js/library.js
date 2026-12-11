@@ -331,7 +331,7 @@ export async function openBookSheet(id, refresh, nav) {
       }
     }
     if (a === 'delete') {
-      if (await confirmDialog('Delete this book?', `"${book.title}" and its PDF will be removed${isConnected() ? ' from all your synced devices' : ''}. Your reading time stays in Analysis. This cannot be undone.`, 'Delete', true)) {
+      if (await confirmDialog('Delete this book?', `"${book.title}" and its PDF will be removed${isConnected() ? ' from all your synced devices' : ''}. Your reading time stays in Analysis, and your highlights and notes come back if you add the same PDF again. This cannot be undone.`, 'Delete', true)) {
         await db.deleteBook(id);
         toast('Deleted');
         s.close();

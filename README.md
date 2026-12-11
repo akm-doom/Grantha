@@ -20,6 +20,21 @@ Home Screen. Your PDFs stay on your phone; nothing is uploaded anywhere.
   time spent and estimated time left per book, recent sessions.
 - **Works offline** once opened, and can back up / restore your progress and history as a file.
 
+## Phase 2: marks and sticky notes
+
+- **Highlight, underline, strike through.** Press and hold a word to select text, drag the
+  handles, then pick a colour (that highlights at once) or Highlight / Underline / Strike / Note / Copy
+  from the bar at the bottom. Tap a mark later to change its colour or style, copy it, or delete it.
+- **Sticky notes.** Tap the note button at the top to stick a note on the page you are reading,
+  or choose **Note** on selected text to attach one to a highlight. Notes tuck into small tabs at the
+  right edge of the screen, next to their page: tap or pull a tab to open the note, drag it up or
+  down to move it, swipe the note right (or tap the page) to tuck it away again.
+- **List.** The list button shows every highlight and note in page order; tap one to jump there,
+  or copy them all as text.
+- **Synced.** Marks sync with your other devices; marks made on two devices at the same time are all kept.
+- Marking needs real text in the PDF. Scanned pages and most manga are pictures, so text cannot be
+  selected there; sticky notes still work on any page.
+
 ### How reading is measured
 
 - Time counts only while a book is open on screen and you touched or scrolled in the last 5 minutes.
@@ -91,6 +106,7 @@ Then open http://localhost:8000.
 | `js/stats.js` | Analysis page and charts |
 | `js/more.js` | Sync and device settings, storage, backup and restore |
 | `js/sync.js` | Sync through a private GitHub repository |
+| `js/marks.js` | Highlights, underlines, strike-throughs, sticky notes and the notes list |
 | `js/device.js`, `js/migrate.js` | Device name/type for sessions; one-time upgrade of phase 1 data |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline support and Home Screen install |
 | `vendor/pdfjs/` | [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438, Apache 2.0 |

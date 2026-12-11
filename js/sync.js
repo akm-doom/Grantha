@@ -5,11 +5,14 @@
 //   covers/<bookId>.jpg      cover images
 //   pdfs/<bookId>.pdf        the PDF files
 //   sessions/<deviceId>.json every reading session from one device
+//   marks/<bookId>.json      highlights and sticky notes of one book
 //
 // Each device writes only its own sessions file, so reading time from different
 // devices never overwrites each other; the analysis adds them all up.
 // For book details the most recent edit wins; the furthest page reached is kept.
-import { db, tombstones, onLocalChange } from './db.js';
+// Highlights and notes are merged one by one (newest edit of each wins), so marks
+// made on two devices while offline all survive.
+import { db, tombstones, onLocalChange, marksDirty } from './db.js';
 import { getDevice } from './device.js';
 
 const CFG_KEY = 'grantha.sync';
@@ -35,7 +38,7 @@ let status = { state: 'idle', at: meta.get().lastSync || 0, message: '' };
 const statusListeners = new Set();
 const dataListeners = new Set();
 export const onSyncStatus = fn => statusListeners.add(fn);
-export const onSyncData = fn => dataListeners.add(fn); // remote data arrived
+export const onSyncData = fn => { dataListeners.add(fn); return () => dataListeners.delete(fn); }; // remote data arrived
 const setStatus = s => { status = { ...status, ...s }; statusListeners.forEach(fn => fn(status)); };
 export const syncStatus = () => status;
 export function syncStatusLine() {
@@ -291,6 +294,50 @@ async function doSync({ quick = false } = {}) {
     if (data.device) m.devices[devId] = data.device;
     m.sessionShas[name] = info.sha;
     gotRemote = true;
+  }
+
+  // ---- 3. highlights and sticky notes (one file per book, merged mark by mark) ----
+  m.markShas ||= {};
+  const markDir = await listDir('marks');
+  const mergeMarks = async (bookId, remoteList) => {
+    const local = new Map((await db.getMarks(bookId)).map(x => [x.id, x]));
+    const take = remoteList.filter(r => { const l = local.get(r.id); return !l || (r.updatedAt || 0) > (l.updatedAt || 0); });
+    if (take.length) { await db.putMarksRaw(take); gotRemote = true; }
+    const rmap = new Map(remoteList.map(r => [r.id, r]));
+    // true if this device has something the cloud copy lacks
+    return [...local.values()].some(l => { const r = rmap.get(l.id); return !r || (l.updatedAt || 0) > (r.updatedAt || 0); });
+  };
+  for (const [name, info] of Object.entries(markDir)) {
+    if (m.markShas[name] === info.sha) continue;
+    setStatus({ message: 'Fetching notes…' });
+    const blob = await getRawBlob(`marks/${name}`);
+    if (!blob) continue;
+    const bookId = name.replace(/\.json$/, '');
+    if (await mergeMarks(bookId, JSON.parse(await blob.text()).marks || [])) marksDirty.add(bookId);
+    m.markShas[name] = info.sha;
+  }
+  for (const [bookId, ts] of Object.entries(marksDirty.all())) {
+    const name = `${bookId}.json`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let sha = markDir[name]?.sha;
+      if (attempt > 0) {
+        const cur = await getJsonWithSha(`marks/${name}`);
+        sha = cur?.sha;
+        if (cur) await mergeMarks(bookId, cur.data.marks || []);
+      }
+      const list = await db.getMarks(bookId);
+      try {
+        setStatus({ message: 'Sending notes…' });
+        const newSha = await putFile(`marks/${name}`, jsonBlob({ bookId, updatedAt: Date.now(), marks: list }), sha, `Notes from ${dev.name}`);
+        m.markShas[name] = newSha;
+        markDir[name] = { sha: newSha };
+        marksDirty.done(bookId, ts);
+        break;
+      } catch (err) {
+        if ((err.status === 409 || err.status === 422) && attempt < 2) continue; // another device wrote first
+        throw err;
+      }
+    }
   }
 
   m.lastSync = Date.now();

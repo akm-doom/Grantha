@@ -51,3 +51,13 @@ export async function renderPageToBlob(pdf, pageNumber, width = 480) {
   canvas.width = canvas.height = 0;
   return blob;
 }
+
+// Lays the page's text over the drawing as invisible, selectable text, so you can
+// select words to highlight. cssWidth is the page's width on screen.
+export async function renderTextLayer(page, container, cssWidth) {
+  const viewport = page.getViewport({ scale: 1 });
+  container.style.setProperty('--total-scale-factor', String(cssWidth / viewport.width));
+  const layer = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent(), container, viewport });
+  await layer.render();
+  return layer;
+}
