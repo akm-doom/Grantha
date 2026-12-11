@@ -3,6 +3,7 @@
 import { db } from './db.js';
 import { coverUrl, progressOf } from './library.js';
 import { $, $$, esc, fmtDuration, fmtRelative, dayKey, STATUSES, statusLabel } from './ui.js';
+import { DEVICE_TYPES, deviceColor, getDevice } from './device.js';
 
 const DAY = 86400000;
 
@@ -11,6 +12,8 @@ function addDays(ts, n) { const d = new Date(ts); d.setDate(d.getDate() + n); re
 
 export function computeStats(books, sessions) {
   const byDay = new Map();          // "YYYY-MM-DD" -> { s, p }
+  const byDayType = new Map();      // "YYYY-MM-DD" -> { [deviceType]: { s, p } }
+  const perDevice = new Map();      // deviceId -> { name, type, s, p, sessions, last }
   const hourOfDay = new Array(24).fill(0);
   const weekday = new Array(7).fill(0); // 0 = Monday
   const perBook = new Map();
@@ -23,6 +26,12 @@ export function computeStats(books, sessions) {
     pb.s += s.seconds || 0; pb.p += s.pagesRead || 0; pb.sessions += 1;
     pb.last = Math.max(pb.last, s.end || s.start);
     perBook.set(s.bookId, pb);
+    const type = s.deviceType || 'Other';
+    const devKey = s.deviceId || 'unknown';
+    const pd = perDevice.get(devKey) || { id: devKey, name: s.deviceName || type, type, s: 0, p: 0, sessions: 0, last: 0 };
+    pd.s += s.seconds || 0; pd.p += s.pagesRead || 0; pd.sessions += 1;
+    if ((s.end || s.start) >= pd.last) { pd.last = s.end || s.start; pd.name = s.deviceName || pd.name; pd.type = type; }
+    perDevice.set(devKey, pd);
 
     const hours = s.hours && Object.keys(s.hours).length ? s.hours : { [s.start]: { s: s.seconds || 0, p: s.pagesRead || 0 } };
     for (const [k, v] of Object.entries(hours)) {
@@ -31,6 +40,10 @@ export function computeStats(books, sessions) {
       const d = byDay.get(key) || { s: 0, p: 0 };
       d.s += v.s; d.p += v.p;
       byDay.set(key, d);
+      const dt2 = byDayType.get(key) || {};
+      const tv = (dt2[type] ||= { s: 0, p: 0 });
+      tv.s += v.s; tv.p += v.p;
+      byDayType.set(key, dt2);
       const dt = new Date(ts);
       hourOfDay[dt.getHours()] += v.s;
       weekday[(dt.getDay() + 6) % 7] += v.s;
@@ -61,7 +74,7 @@ export function computeStats(books, sessions) {
 
   const yearStart = new Date(new Date().getFullYear(), 0, 1).getTime();
   return {
-    totalS, totalP, byDay, hourOfDay, weekday, perBook, streak, longest,
+    totalS, totalP, byDay, byDayType, perDevice, hourOfDay, weekday, perBook, streak, longest,
     daysRead: days.length,
     week: sumRange(7),
     month: sumRange(30),
@@ -91,10 +104,22 @@ function barChart(items, { height = 140, unit = v => v, labelEvery = 1, id, minM
     const path = it.v > 0
       ? `M${x},${top + ph} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${top + ph} Z`
       : '';
+    // Stacked (one colour per device type): segments inside the rounded bar shape.
+    let segs = '';
+    if (it.segs && it.v > 0) {
+      let acc = 0;
+      segs = `<clipPath id="${id}-c${i}"><path d="${path}"/></clipPath><g clip-path="url(#${id}-c${i})">` +
+        it.segs.filter(sg => sg.v > 0).map(sg => {
+          const sh = (sg.v / nice) * ph;
+          const sy = top + ph - acc - sh;
+          acc += sh;
+          return `<rect class="seg" x="${x}" y="${sy}" width="${w}" height="${sh}" fill="${sg.color}"/>`;
+        }).join('') + '</g>';
+    }
     return `
       <g class="bar-g" data-tip="${esc(it.tip)}">
         <rect class="hit" x="${i * bw}" y="${top}" width="${bw}" height="${ph}" fill="transparent"/>
-        ${path ? `<path class="cbar ${it.hi ? 'hi' : ''}" d="${path}"/>` : ''}
+        ${segs || (path ? `<path class="cbar ${it.hi ? 'hi' : ''}" d="${path}"/>` : '')}
       </g>`;
   }).join('');
   const labels = items.map((it, i) => (i % labelEvery === 0 || it.forceLabel)
@@ -169,8 +194,14 @@ function attachTips(root) {
 // ---------------- page ----------------
 
 export async function renderStats(root, nav) {
-  const [books, sessions] = await Promise.all([db.getAllBooks(), db.getAllSessions()]);
+  const [books, allSessions] = await Promise.all([db.getAllBooks(), db.getAllSessions()]);
+  const types = DEVICE_TYPES.filter(t => allSessions.some(s => (s.deviceType || 'Other') === t));
+  let devFilter = localStorage.getItem('grantha.statsDevice') || 'all';
+  if (devFilter !== 'all' && !types.includes(devFilter)) devFilter = 'all';
+  const sessions = devFilter === 'all' ? allSessions : allSessions.filter(s => (s.deviceType || 'Other') === devFilter);
   const st = computeStats(books, sessions);
+  const everywhere = computeStats(books, allSessions);
+  const stacked = devFilter === 'all' && types.length > 1;
   const metric = localStorage.getItem('grantha.statsMetric') || 'time';
   const bookById = new Map(books.map(b => [b.id, b]));
 
@@ -178,14 +209,18 @@ export async function renderStats(root, nav) {
   for (let i = 29; i >= 0; i--) {
     const ts = addDays(st.today, -i);
     const d = st.byDay.get(dayKey(ts)) || { s: 0, p: 0 };
+    const dt = st.byDayType.get(dayKey(ts)) || {};
     const date = new Date(ts);
     const lbl = date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const val = x => (metric === 'time' ? x.s / 60 : x.p);
     last30.push({
-      v: metric === 'time' ? d.s / 60 : d.p,
+      v: val(d),
       label: String(date.getDate()),
       forceLabel: i === 0,
       hi: i === 0,
-      tip: `${lbl}: ${fmtDuration(d.s)} · ${d.p} pages`,
+      segs: stacked ? types.map(t => ({ v: dt[t] ? val(dt[t]) : 0, color: deviceColor(t) })) : null,
+      tip: `${lbl}: ${fmtDuration(d.s)} · ${d.p} pages` +
+        (stacked ? ' — ' + types.filter(t => dt[t]?.s).map(t => `${t} ${fmtDuration(dt[t].s)}`).join(', ') : ''),
     });
   }
   const hours = st.hourOfDay.map((s, i) => ({
@@ -205,11 +240,25 @@ export async function renderStats(root, nav) {
   }).sort((a, c) => c.s - a.s || (c.b.lastOpenedAt || 0) - (a.b.lastOpenedAt || 0));
 
   const recent = [...sessions].sort((a, b) => b.start - a.start).slice(0, 8);
+  const devices = [...everywhere.perDevice.values()];
+  const typeRows = types.map(t => {
+    const ds = devices.filter(d => d.type === t).sort((a, b) => b.s - a.s);
+    const sum = ds.reduce((a, d) => ({ s: a.s + d.s, p: a.p + d.p, n: a.n + d.sessions }), { s: 0, p: 0, n: 0 });
+    return { type: t, devices: ds, ...sum, share: everywhere.totalS ? sum.s / everywhere.totalS : 0 };
+  }).sort((a, b) => b.s - a.s);
+  const thisDevice = getDevice();
   const statusCounts = STATUSES.map(s => ({ ...s, n: books.filter(b => b.status === s.id).length }));
   const ppm = st.secPerPage ? 60 / st.secPerPage : 0;
 
   root.innerHTML = `
-    <header class="topbar"><div><h1>Analysis</h1><div class="muted small">From your reading on this device</div></div></header>
+    <header class="topbar"><div><h1>Analysis</h1><div class="muted small">${
+      devices.length > 1 ? `Your reading on all ${devices.length} devices` : 'Your reading on this device'}</div></div></header>
+
+    ${types.length > 1 ? `
+    <div class="chips" role="tablist" aria-label="Device">
+      <button class="chip ${devFilter === 'all' ? 'on' : ''}" data-dev="all">All devices</button>
+      ${types.map(t => `<button class="chip ${devFilter === t ? 'on' : ''}" data-dev="${esc(t)}"><i class="dot" style="background:${deviceColor(t)}"></i>${esc(t)}</button>`).join('')}
+    </div><div style="height:12px"></div>` : ''}
 
     ${sessions.length === 0 ? `
       <div class="empty"><h2>No reading yet</h2>
@@ -226,6 +275,27 @@ export async function renderStats(root, nav) {
       <div class="tile"><div class="tile-v">${st.daysRead}</div><div class="tile-l">Days with reading</div></div>
     </section>
 
+    ${typeRows.length ? `
+    <section class="panel">
+      <h2>By device</h2>
+      <div class="muted tiny">${typeRows.length > 1
+        ? `You read most on ${esc(typeRows[0].type)}: ${Math.round(typeRows[0].share * 100)}% of your reading time`
+        : `All your reading so far is on ${esc(typeRows[0].type)}. Connect sync in More to add your other devices.`}</div>
+      <div class="dev-rows">
+        ${typeRows.map(r => `
+          <div class="dev-row" data-tip="${esc(`${r.type}: ${fmtDuration(r.s)}, ${r.p} pages, ${r.n} sessions`)}">
+            <div class="dev-top">
+              <span class="dev-name"><i class="dot" style="background:${deviceColor(r.type)}"></i>${esc(r.type)}</span>
+              <span class="small"><b>${Math.round(r.share * 100)}%</b> <span class="muted">· ${fmtDuration(r.s)} · ${r.p} pages</span></span>
+            </div>
+            <div class="share"><span style="width:${(r.share * 100).toFixed(1)}%;background:${deviceColor(r.type)}"></span></div>
+            ${r.devices.length > 1 || r.devices[0].name !== r.type ? `<div class="dev-list tiny muted">${r.devices.map(d =>
+              `${esc(d.name)}${d.id === thisDevice.id ? ' (this one)' : ''}: ${fmtDuration(d.s)}, ${d.p} pages, last ${fmtRelative(d.last)}`).join('<br>')}</div>` : ''}
+            <div class="tiny muted">${r.p ? `${(r.p / (r.s / 60)).toFixed(1)} pages/min · ` : ''}${r.n} ${r.n === 1 ? 'session' : 'sessions'}</div>
+          </div>`).join('')}
+      </div>
+    </section>` : ''}
+
     <section class="panel">
       <div class="panel-head">
         <h2>Last 30 days</h2>
@@ -234,7 +304,8 @@ export async function renderStats(root, nav) {
           <button data-metric="pages" class="${metric === 'pages' ? 'on' : ''}">Pages</button>
         </div>
       </div>
-      <div class="muted tiny">This month: ${fmtDuration(st.month.s)} · ${st.month.p} pages</div>
+      <div class="muted tiny">Last 30 days: ${fmtDuration(st.month.s)} · ${st.month.p} pages</div>
+      ${stacked ? `<div class="legend left tiny muted">${types.map(t => `<span><i class="dot" style="background:${deviceColor(t)}"></i>${esc(t)}</span>`).join('')}</div>` : ''}
       ${barChart(last30, { id: 'c30', labelEvery: 5, unit: v => (metric === 'time' ? axisMin(v) : `${Math.round(v)}`), minMax: metric === 'time' ? 1 : 4 })}
     </section>
 
@@ -279,7 +350,7 @@ export async function renderStats(root, nav) {
         ${recent.map(s => `
           <div class="session">
             <div class="grow"><div class="small">${esc(bookById.get(s.bookId)?.title || 'Deleted book')}</div>
-            <div class="tiny muted">${fmtRelative(s.start)} · p. ${s.startPage}→${s.endPage}</div></div>
+            <div class="tiny muted">${fmtRelative(s.start)} · ${esc(s.deviceName || s.deviceType || '')} · p. ${s.startPage}→${s.endPage}</div></div>
             <div class="right"><div class="small">${fmtDuration(s.seconds)}</div><div class="tiny muted">${s.pagesRead} pages</div></div>
           </div>`).join('')}
       </div>
@@ -293,5 +364,9 @@ export async function renderStats(root, nav) {
     renderStats(root, nav).then(() => { root.scrollTop = y; });
   });
   $$('[data-open]', root).forEach(b => b.onclick = () => nav(`#/read/${b.dataset.open}`));
+  $$('[data-dev]', root).forEach(b => b.onclick = () => {
+    localStorage.setItem('grantha.statsDevice', b.dataset.dev);
+    renderStats(root, nav);
+  });
   attachTips(root);
 }

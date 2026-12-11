@@ -1,6 +1,11 @@
 // "More" tab: install help, storage, backup and restore.
 import { db } from './db.js';
-import { $, esc, toast, confirmDialog, pickFile, fmtBytes } from './ui.js';
+import { $, $$, esc, toast, confirmDialog, pickFile, fmtBytes, fmtRelative } from './ui.js';
+import { getDevice, setDevice, DEVICE_TYPES } from './device.js';
+import {
+  isConnected, syncCfg, testConnection, syncNow, syncStatus, syncStatusLine,
+  makeSetupCode, readSetupCode, knownDevices,
+} from './sync.js';
 
 const blobToDataUrl = blob => new Promise((resolve, reject) => {
   const r = new FileReader();
@@ -30,6 +35,17 @@ export async function renderMore(root) {
       </ol>
       <p class="tiny muted">Books added in Safari and in the home-screen app are stored separately, so add your PDFs after installing.</p>
     </section>`}
+
+    ${syncPanel()}
+
+    <section class="panel">
+      <h2>This device</h2>
+      <p class="tiny muted">Your reading on this device is labelled with this name and type in Analysis.</p>
+      <label class="field"><span>Name</span><input id="dev-name" value="${esc(getDevice().name)}" maxlength="40"></label>
+      <label class="field"><span>Type</span>
+        <select id="dev-type">${DEVICE_TYPES.map(t => `<option ${t === getDevice().type ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+      </label>
+    </section>
 
     <section class="panel">
       <h2>Storage</h2>
@@ -65,6 +81,10 @@ export async function renderMore(root) {
     </section>
     <p class="tiny muted center">PDF rendering by PDF.js (Apache 2.0).</p>
   `;
+
+  bindSync(root);
+  $('#dev-name', root).onchange = e => { setDevice({ name: e.target.value.trim() || getDevice().type }); toast('Device name saved'); };
+  $('#dev-type', root).onchange = e => { setDevice({ type: e.target.value }); toast('Device type saved'); };
 
   $('#persist', root)?.addEventListener('click', async () => {
     const ok = await navigator.storage.persist();
@@ -112,9 +132,96 @@ export async function renderMore(root) {
   };
 
   $('#wipe', root).onclick = async () => {
-    if (!(await confirmDialog('Delete everything?', 'All books, covers, progress and reading history on this device will be removed. This cannot be undone.', 'Delete all', true))) return;
+    if (!(await confirmDialog('Delete everything?', 'All books, covers, progress and reading history on this device will be removed. This cannot be undone. If sync is on, everything comes back from your other devices at the next sync.', 'Delete all', true))) return;
     await db.clearAll();
+    localStorage.removeItem('grantha.syncMeta'); // so the next sync fetches everything again
     toast('Everything deleted');
     renderMore(root);
   };
+}
+
+// ---------------- sync panel ----------------
+
+function syncPanel() {
+  if (!isConnected()) {
+    return `
+    <section class="panel" id="sync-panel">
+      <h2>Sync your devices</h2>
+      <p class="small muted">Read on your iPhone and Mac with one library: progress, covers, PDFs and reading time are kept in a private GitHub repository that only you can see. Analysis then shows your total across devices.</p>
+      <details class="setup">
+        <summary>First time: set up (about 3 minutes)</summary>
+        <ol class="steps small">
+          <li>On github.com, create a new repository named <b>grantha-data</b> and set it to <b>Private</b>.</li>
+          <li>Go to <b>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</b>.</li>
+          <li>Repository access: <b>Only select repositories → grantha-data</b>. Permissions: <b>Contents → Read and write</b>. Pick a long expiry.</li>
+          <li>Copy the token and paste it below with the repository name.</li>
+        </ol>
+      </details>
+      <label class="field"><span>Repository</span><input id="s-repo" placeholder="your-name/grantha-data" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label class="field"><span>Token</span><input id="s-token" type="password" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <button class="btn primary block" id="s-connect">Connect</button>
+      <div class="or tiny muted">or, if another device is already connected</div>
+      <label class="field"><span>Setup code</span><input id="s-code" placeholder="GRANTHA1:…" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <button class="btn block" id="s-code-btn">Connect with setup code</button>
+      <p class="tiny muted">The token is saved only on this device and is sent only to GitHub.</p>
+    </section>`;
+  }
+  const cfg = syncCfg.get();
+  const st = syncStatus();
+  const devs = Object.values(knownDevices());
+  return `
+    <section class="panel" id="sync-panel">
+      <h2>Sync</h2>
+      <div class="kv"><span>Repository</span><b>${esc(cfg.repo)}</b></div>
+      <div class="kv"><span>Status</span><b id="s-status">${esc(syncStatusLine())}</b></div>
+      ${st.state === 'error' ? `<p class="warn small">${esc(st.message)}</p>` : ''}
+      ${devs.length ? `<div class="kv"><span>Devices</span><b>${devs.map(d => esc(d.name)).join(', ')}</b></div>` : ''}
+      <button class="btn primary block" id="s-now">Sync now</button>
+      <button class="btn block" id="s-copy">Copy setup code for another device</button>
+      <p class="tiny muted">On your other device open Grantha → More → paste the code. With the same Apple ID, copying on the Mac lets you paste on the iPhone. The code contains your token: only paste it on your own devices.</p>
+      <button class="btn danger block" id="s-off">Stop syncing on this device</button>
+    </section>`;
+}
+
+function bindSync(root) {
+  const rerender = () => renderMore(root);
+  const connect = async cfg => {
+    const btns = $$('#sync-panel button', root);
+    btns.forEach(b => { b.disabled = true; });
+    try {
+      toast('Checking the repository…', 15000);
+      const ok = await testConnection(cfg.repo, cfg.token);
+      syncCfg.set(ok);
+      toast('Connected. Syncing…', 15000);
+      rerender();
+      await syncNow();
+      toast('Sync complete');
+    } catch (err) {
+      toast(err.message || String(err), 6000);
+    } finally {
+      btns.forEach(b => { b.disabled = false; });
+      rerender();
+    }
+  };
+  $('#s-connect', root)?.addEventListener('click', () => {
+    const repo = $('#s-repo', root).value, token = $('#s-token', root).value;
+    if (!repo || !token) { toast('Enter the repository and the token'); return; }
+    connect({ repo, token });
+  });
+  $('#s-code-btn', root)?.addEventListener('click', () => {
+    try { connect(readSetupCode($('#s-code', root).value)); } catch (err) { toast(err.message, 4000); }
+  });
+  $('#s-now', root)?.addEventListener('click', async () => {
+    try { await syncNow(); toast('Sync complete'); } catch (err) { toast(err.message || String(err), 6000); }
+    rerender();
+  });
+  $('#s-copy', root)?.addEventListener('click', async () => {
+    const code = makeSetupCode();
+    try { await navigator.clipboard.writeText(code); toast('Setup code copied'); } catch { prompt('Copy this setup code:', code); }
+  });
+  $('#s-off', root)?.addEventListener('click', async () => {
+    if (!(await confirmDialog('Stop syncing?', 'This device keeps its books and history but stops sending and receiving changes. Your data in GitHub stays.', 'Stop syncing'))) return;
+    syncCfg.clear();
+    rerender();
+  });
 }

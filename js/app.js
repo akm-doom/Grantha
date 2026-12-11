@@ -4,6 +4,8 @@ import { openReader } from './reader.js';
 import { renderStats } from './stats.js';
 import { renderMore } from './more.js';
 import { $, $$, ICONS } from './ui.js';
+import { migrate } from './migrate.js';
+import { startAutoSync, onSyncData, onSyncStatus, syncStatusLine } from './sync.js';
 
 const view = $('#view');
 const tabbar = $('#tabbar');
@@ -45,7 +47,21 @@ function route() {
 }
 
 window.addEventListener('hashchange', route);
-route();
+
+// Re-draw the library / analysis when data from another device arrives.
+onSyncData(() => {
+  const name = (location.hash || '#/library').split('/')[1] || 'library';
+  if (name === 'library' || name === 'stats') {
+    const y = view.scrollTop;
+    route();
+    routing.then(() => { view.scrollTop = y; });
+  }
+});
+onSyncStatus(() => { const el = $('#sync-line'); if (el) el.textContent = syncStatusLine(); });
+
+migrate()
+  .catch(err => console.error('Upgrade step failed', err))
+  .then(() => { route(); startAutoSync(); });
 
 // Ask the browser to keep our storage (granted automatically for home-screen apps on iOS).
 if (navigator.storage?.persist) navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); });

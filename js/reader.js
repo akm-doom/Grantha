@@ -3,6 +3,8 @@
 import { db, uid } from './db.js';
 import { openPdf, renderPageToCanvas } from './pdf.js';
 import { $, $$, esc, h, toast, sheet, ICONS } from './ui.js';
+import { getDevice } from './device.js';
+import { isConnected, syncNow, downloadPdf } from './sync.js';
 
 const IDLE_LIMIT_MS = 5 * 60 * 1000; // no touch/scroll for 5 min = you stopped reading
 const PAGE_COUNTS_AFTER_S = 3;       // a page counts as "read" after 3 s on screen
@@ -29,8 +31,10 @@ class Tracker {
     this.book = book;
     this.onPageRead = onPageRead;
     const now = Date.now();
+    const dev = getDevice();
     this.session = {
       id: uid(), bookId: book.id, start: now, end: now,
+      deviceId: dev.id, deviceName: dev.name, deviceType: dev.type,
       seconds: 0, pagesRead: 0, startPage: book.currentPage, endPage: book.currentPage,
       hours: {}, // local hour start (ms) -> { s: active seconds, p: pages read }
     };
@@ -91,11 +95,25 @@ class Tracker {
 // ---------------- Reader view ----------------
 
 export async function openReader(root, id, nav) {
+  root.innerHTML = '<div class="reader"><div class="r-loading muted" id="r-wait">Opening…</div></div>';
+  // Pick up progress made on your other devices first (gives up after 4 s, e.g. offline).
+  if (isConnected()) {
+    await Promise.race([syncNow({ quick: true }).catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
+  }
   const book = await db.getBook(id);
   if (!book) { nav('#/library'); return () => {}; }
-  const blob = await db.getFile(id);
+  let blob = await db.getFile(id);
+  if (!blob && book.remotePdf && isConnected()) {
+    try {
+      const wait = $('#r-wait', root);
+      if (wait) wait.textContent = 'Downloading the PDF from your sync storage…';
+      blob = await downloadPdf(id);
+    } catch (err) {
+      toast(`Could not download the PDF: ${err.message || err}`, 4000);
+    }
+  }
   if (!blob) {
-    toast('The PDF for this book is missing. Attach it from the book options.', 4000);
+    toast('The PDF for this book is not on this device. Attach it from the book options.', 4000);
     nav('#/library');
     return () => {};
   }

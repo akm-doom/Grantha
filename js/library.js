@@ -1,5 +1,6 @@
 // Library: add PDFs, show the shelf of covers, edit a book (title, status, cover).
-import { db, uid } from './db.js';
+import { db, sha256Hex, bookIdFromHash } from './db.js';
+import { syncStatusLine, isConnected } from './sync.js';
 import { openPdf, renderPageToBlob } from './pdf.js';
 import {
   $, $$, esc, h, toast, sheet, confirmDialog, pickFile,
@@ -40,13 +41,10 @@ export async function addPdfs(onDone) {
       toast(`${file.name} is not a PDF`);
       continue;
     }
-    if (existing.some(b => b.fileName === file.name && b.size === file.size)) {
-      toast(`"${titleFromFile(file.name)}" is already in your library`);
-      continue;
-    }
     toast(`Adding ${file.name}…`, 60000);
     try {
-      const book = await importOne(file);
+      const book = await importOne(file, existing);
+      if (!book) { toast(`"${titleFromFile(file.name)}" is already in your library`); continue; }
       existing.push(book);
       added++;
     } catch (err) {
@@ -58,8 +56,17 @@ export async function addPdfs(onDone) {
   onDone && onDone();
 }
 
-async function importOne(file) {
+async function importOne(file, existing) {
   const buf = await file.arrayBuffer();
+  const hash = await sha256Hex(buf);
+  const id = bookIdFromHash(hash);
+  const known = existing.find(b => b.id === id);
+  if (known) {
+    // Same PDF already known (maybe synced from another device without the file yet).
+    if (await db.hasFile(id)) return null;
+    await db.putFile(id, new Blob([buf], { type: 'application/pdf' }));
+    return known;
+  }
   const blob = new Blob([buf], { type: 'application/pdf' });
   const pdf = await openPdf(new Uint8Array(buf.slice(0)));
   let title = titleFromFile(file.name);
@@ -74,7 +81,8 @@ async function importOne(file) {
   const cover = await renderPageToBlob(pdf, 1, 480);
   const now = Date.now();
   const book = {
-    id: uid(),
+    id,
+    hash,
     title,
     author,
     fileName: file.name,
@@ -86,6 +94,7 @@ async function importOne(file) {
     maxPage: 0,
     status: 'plan',
     cover,
+    coverRev: now,
     coverSource: 'page',
     coverPage: 1,
     finishedAt: 0,
@@ -116,7 +125,8 @@ function sortBooks(books, sort) {
 }
 
 export async function renderLibrary(root, nav) {
-  const books = await db.getAllBooks();
+  const [books, fileIds] = await Promise.all([db.getAllBooks(), db.fileIds()]);
+  const local = new Set(fileIds);
   const filter = prefs.filter;
   const sort = prefs.sort;
   const counts = Object.fromEntries(STATUSES.map(s => [s.id, books.filter(b => b.status === s.id).length]));
@@ -128,7 +138,7 @@ export async function renderLibrary(root, nav) {
     <header class="topbar">
       <div>
         <h1 class="brand">Grantha</h1>
-        <div class="muted small">${books.length} ${books.length === 1 ? 'book' : 'books'}</div>
+        <div class="muted small">${books.length} ${books.length === 1 ? 'book' : 'books'}${isConnected() ? ` · <span id="sync-line">${esc(syncStatusLine())}</span>` : ''}</div>
       </div>
       <button class="icon-btn accent" id="add-btn" aria-label="Add PDF">${ICONS.plus}</button>
     </header>
@@ -174,6 +184,7 @@ export async function renderLibrary(root, nav) {
             <button class="cover-btn" data-open="${b.id}" aria-label="Read ${esc(b.title)}">
               ${b.cover ? `<img src="${coverUrl(b)}" alt="" loading="lazy">` : `<div class="cover-ph">${esc(b.title)}</div>`}
               ${b.status === 'completed' ? '<span class="badge">Done</span>' : ''}
+              ${local.has(b.id) ? '' : `<span class="badge cloud">${b.remotePdf ? 'In cloud' : 'No file'}</span>`}
               <div class="bar thin"><span style="width:${(progressOf(b) * 100).toFixed(1)}%"></span></div>
             </button>
             <div class="card-meta">
@@ -229,13 +240,15 @@ export async function openBookSheet(id, refresh, nav) {
         <div class="muted small">Added ${fmtRelative(book.addedAt)}${book.lastOpenedAt ? ` · last read ${fmtRelative(book.lastOpenedAt)}` : ''}</div>
       </div>
     </div>
-    ${hasFile ? '' : '<p class="warn small">The PDF for this book is missing (restored from a backup). Attach it below to read.</p>'}
+    ${hasFile ? '' : book.remotePdf
+      ? '<p class="muted small">This PDF is in your sync storage. It downloads to this device when you open it.</p>'
+      : '<p class="warn small">The PDF for this book is not on this device yet. Attach it below, or wait for the device that has it to sync.</p>'}
     <div class="label">Status</div>
     <div class="chips wrap">
       ${STATUSES.map(st => `<button class="chip ${book.status === st.id ? 'on' : ''}" data-status="${st.id}">${st.label}</button>`).join('')}
     </div>
     <div class="list">
-      ${hasFile ? '<button class="list-item" data-a="read">Read</button>' : ''}
+      ${hasFile || book.remotePdf ? '<button class="list-item" data-a="read">Read</button>' : ''}
       <button class="list-item" data-a="cover">Change cover</button>
       <button class="list-item" data-a="attach">${hasFile ? 'Replace PDF file' : 'Attach PDF file'}</button>
       <button class="list-item" data-a="reset">Reset reading progress</button>
@@ -286,7 +299,7 @@ export async function openBookSheet(id, refresh, nav) {
       }
     }
     if (a === 'delete') {
-      if (await confirmDialog('Delete this book?', `"${book.title}" and its reading history will be removed from this device. This cannot be undone.`, 'Delete', true)) {
+      if (await confirmDialog('Delete this book?', `"${book.title}" and its PDF will be removed${isConnected() ? ' from all your synced devices' : ''}. Your reading time stays in Analysis. This cannot be undone.`, 'Delete', true)) {
         await db.deleteBook(id);
         toast('Deleted');
         s.close();
@@ -370,6 +383,7 @@ export function openCoverEditor(book, refresh) {
   $('#save-page', s.el).onclick = async () => {
     if (!pageBlob) return;
     book.cover = pageBlob;
+    book.coverRev = Date.now();
     book.coverSource = 'page';
     book.coverPage = +numEl.value;
     await db.putBook(book);
@@ -474,6 +488,7 @@ export function openCoverEditor(book, refresh) {
     ctx.drawImage(img, x * k, y * k, dw * k, dh * k);
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
     book.cover = blob;
+    book.coverRev = Date.now();
     book.coverSource = 'custom';
     await db.putBook(book);
     URL.revokeObjectURL(img.src);

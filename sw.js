@@ -1,6 +1,6 @@
 // Service worker: caches the app so it opens with no internet.
 // Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = 'grantha-v1';
+const VERSION = 'grantha-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -14,6 +14,9 @@ const ASSETS = [
   './js/reader.js',
   './js/stats.js',
   './js/more.js',
+  './js/device.js',
+  './js/migrate.js',
+  './js/sync.js',
   './vendor/pdfjs/pdf.min.mjs',
   './vendor/pdfjs/pdf.worker.min.mjs',
   './icons/icon-192.png',

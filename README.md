@@ -26,6 +26,33 @@ Home Screen. Your PDFs stay on your phone; nothing is uploaded anywhere.
 - A page counts as read after 3 seconds on screen (once per session).
 - Visits shorter than 10 seconds are not saved.
 
+## Sync between iPhone and Mac
+
+Grantha can keep one library across all your devices: books, PDFs, covers,
+progress, statuses and every reading session. Analysis then shows your **total**
+reading time and pages across devices, plus a **By device** breakdown
+(e.g. how much you read on iPhone vs Mac) and a device filter.
+
+Your data goes into a private GitHub repository that only you can see:
+
+1. On github.com create a new **private** repository, e.g. `grantha-data`.
+2. Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token.
+   Repository access: only `grantha-data`. Permissions: **Contents: Read and write**.
+3. In Grantha on your first device: **More → Sync your devices**, enter `your-name/grantha-data` and the token, tap **Connect**.
+4. On that device tap **Copy setup code**, then on your other device paste it in **More → Setup code**.
+   (With the same Apple ID, copying on the Mac lets you paste on the iPhone.)
+
+How it works:
+
+- Each device writes its own reading-history file, so time from different devices never overwrites each other.
+- For book details the latest edit wins; the furthest page reached is always kept.
+- A PDF is uploaded once by the device that has it; other devices download it when you open the book.
+  GitHub stores files up to 100 MB, so a PDF larger than 95 MB stays on the device it was added on.
+- Sync runs when the app opens, 20 seconds after you change something, when you leave the app, every 5 minutes,
+  and right before a book opens (so you continue where you stopped on the other device).
+- Deleting a book removes it and its PDF from every device; your reading time stays in Analysis.
+- The token is kept only on your devices and only sent to GitHub.
+
 ## Install on iPhone
 
 1. Open the GitHub Pages link of this repository in **Safari**.
@@ -53,7 +80,9 @@ Then open http://localhost:8000.
 | `js/library.js` | Adding PDFs, the shelf, book options, cover editor |
 | `js/reader.js` | Reader and the reading tracker |
 | `js/stats.js` | Analysis page and charts |
-| `js/more.js` | Storage info, backup and restore |
+| `js/more.js` | Sync and device settings, storage, backup and restore |
+| `js/sync.js` | Sync through a private GitHub repository |
+| `js/device.js`, `js/migrate.js` | Device name/type for sessions; one-time upgrade of phase 1 data |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline support and Home Screen install |
 | `vendor/pdfjs/` | [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438, Apache 2.0 |
 
