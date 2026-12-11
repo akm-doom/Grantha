@@ -85,5 +85,19 @@ migrate()
 if (navigator.storage?.persist) navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW registration failed', err));
+  // An update arrives as a new service worker. Reload into it at once, unless a
+  // book is open: then reload when you go back to the library.
+  const hadController = !!navigator.serviceWorker.controller;
+  let updateReady = false;
+  const reloadIfIdle = () => { if (updateReady && !location.hash.startsWith('#/read/')) location.reload(); };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // first install, nothing to update
+    updateReady = true;
+    reloadIfIdle();
+  });
+  addEventListener('hashchange', reloadIfIdle);
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    // check for a new version whenever the app comes back to the front
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(err => console.warn('SW registration failed', err));
 }

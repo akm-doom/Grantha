@@ -1,6 +1,6 @@
 // Service worker: caches the app so it opens with no internet.
 // Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = 'grantha-v4';
+const VERSION = 'grantha-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -42,7 +42,8 @@ self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   event.respondWith(
-    fetch(req)
+    // no-cache: always ask the server whether a file changed (instead of a 10-minute-old copy)
+    fetch(req.url, { cache: 'no-cache' })
       .then(res => {
         if (res.ok) {
           const copy = res.clone();

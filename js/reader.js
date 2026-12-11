@@ -41,6 +41,7 @@ class Tracker {
     };
     this.readPages = new Set();
     this.page = book.currentPage;
+    this.visible = [this.page]; // pages on screen (two in a spread)
     this.dwell = 0;
     this.lastInput = now;
     this.lastSave = now;
@@ -51,7 +52,8 @@ class Tracker {
     window.addEventListener('pagehide', this.onHide);
   }
   poke() { this.lastInput = Date.now(); }
-  setPage(p) {
+  setPage(p, visible = [p]) {
+    this.visible = visible;
     if (p === this.page) return;
     this.page = p;
     this.dwell = 0;
@@ -72,11 +74,14 @@ class Tracker {
     this.session.end = now;
     this.bucket(now).s += 1;
     this.dwell += 1;
-    if (this.dwell === PAGE_COUNTS_AFTER_S && !this.readPages.has(this.page)) {
-      this.readPages.add(this.page);
-      this.session.pagesRead = this.readPages.size;
-      this.bucket(now).p += 1;
-      this.onPageRead && this.onPageRead(this.page);
+    if (this.dwell === PAGE_COUNTS_AFTER_S) {
+      for (const pg of this.visible) {
+        if (this.readPages.has(pg)) continue;
+        this.readPages.add(pg);
+        this.session.pagesRead = this.readPages.size;
+        this.bucket(now).p += 1;
+        this.onPageRead && this.onPageRead(pg);
+      }
     }
     if (now - this.lastSave > 15000) this.save();
   }
@@ -161,6 +166,9 @@ export async function openReader(root, id, nav) {
   // ---- state ----
   let mode = book.readerMode || readerPrefs.get('mode', 'vertical'); // vertical | ltr | rtl
   let widthPct = readerPrefs.get('width', 100);
+  let widthMode = readerPrefs.get('widthMode', 'auto'); // auto | fit | custom (vertical mode)
+  let spreadPref = readerPrefs.get('spread', 'auto');   // auto | one | two (page modes)
+  let coverAlone = readerPrefs.get('coverAlone', true); // page 1 on its own, like a printed book
   let gap = readerPrefs.get('gap', true);
   let bg = readerPrefs.get('bg', 'black');
   let current = Math.min(Math.max(1, book.currentPage || 1), N);
@@ -187,16 +195,22 @@ export async function openReader(root, id, nav) {
     }
   });
 
-  function setCurrent(p, fromScroll = false) {
+  // last: the second page when two pages are on screen
+  function setCurrent(p, last = p) {
     p = Math.min(Math.max(1, p), N);
+    last = Math.min(Math.max(p, last), N);
     current = p;
-    curEl.textContent = p;
+    curEl.textContent = last > p ? `${p}–${last}` : p;
     if (!sliderDragging) slider.value = p;
-    sub.textContent = `Page ${p} of ${N} · ${Math.round((p / N) * 100)}%`;
-    tracker.setPage(p);
-    if (book.currentPage !== p || book.maxPage < p) {
+    sub.textContent = last > p
+      ? `Pages ${p}–${last} of ${N} · ${Math.round((last / N) * 100)}%`
+      : `Page ${p} of ${N} · ${Math.round((p / N) * 100)}%`;
+    const visible = [];
+    for (let i = p; i <= last; i++) visible.push(i);
+    tracker.setPage(p, visible);
+    if (book.currentPage !== p || book.maxPage < last) {
       book.currentPage = p;
-      book.maxPage = Math.max(book.maxPage || 0, p);
+      book.maxPage = Math.max(book.maxPage || 0, last);
       book.lastOpenedAt = Date.now();
       if (book.status === 'plan' || book.status === 'onhold') book.status = 'reading';
       saveBook();
@@ -263,11 +277,23 @@ export async function openReader(root, id, nav) {
 
   // =============== Vertical (continuous scroll) mode ===============
   let vert = null;
+  // Page width in scroll mode.
+  //   auto:   on a big screen the whole page fits the window height (like a book on a laptop);
+  //           on a phone the page fills the width
+  //   fit:    always the full window width
+  //   custom: a percentage you pick
+  function colWidth() {
+    if (widthMode === 'custom') return `${widthPct}%`;
+    if (widthMode === 'fit') return '100%';
+    const W = stage.clientWidth, H = stage.clientHeight;
+    const wholePage = Math.round((H - 12) / defaultRatio);
+    return `${Math.min(W, Math.max(wholePage, Math.min(W, 560)))}px`;
+  }
   function buildVertical() {
     stage.innerHTML = '';
     stage.className = 'r-stage vertical';
     const col = h('<div class="v-col"></div>');
-    col.style.width = `${widthPct}%`;
+    col.style.width = colWidth();
     const els = [null];
     for (let i = 1; i <= N; i++) {
       const s = sizes[i];
@@ -337,7 +363,7 @@ export async function openReader(root, id, nav) {
       ticking = true;
       requestAnimationFrame(() => {
         ticking = false;
-        if (vert === state) setCurrent(pageAtCenter(), true);
+        if (vert === state) setCurrent(pageAtCenter());
         marks.layout();
       });
     };
@@ -353,11 +379,16 @@ export async function openReader(root, id, nav) {
       },
       rerender() { rendered.clear(); want.forEach(schedule); },
       applySize(p, w, hgt) { setSize(p, w, hgt); },
-      setWidth(pct) {
+      // re-apply the page width (after a setting change or a window resize)
+      applyWidth() {
+        const w = colWidth();
+        if (col.style.width === w) return false;
         const anchor = current;
-        col.style.width = `${pct}%`;
-        stage.scrollTop = els[anchor].offsetTop;
+        const into = (stage.scrollTop - els[anchor].offsetTop) / (els[anchor].offsetHeight || 1);
+        col.style.width = w;
+        stage.scrollTop = els[anchor].offsetTop + into * els[anchor].offsetHeight;
         this.rerender();
+        return true;
       },
       destroy() {
         io.disconnect();
@@ -369,8 +400,18 @@ export async function openReader(root, id, nav) {
     requestAnimationFrame(() => state.goTo(current));
   }
 
-  // =============== Paged mode (single page, LTR or RTL) ===============
+  // =============== Paged mode (one page or two side by side, LTR or RTL) ===============
   let paged = null;
+  // Two pages side by side on wide windows (laptops, tablets turned sideways).
+  const twoUp = () => N > 1 && (spreadPref === 'two'
+    || (spreadPref === 'auto' && stage.clientWidth > stage.clientHeight * 1.15 && stage.clientWidth >= 700));
+  // The pages shown together with page p: [1], [2, 3], [4, 5]... (or [1, 2], [3, 4]... without a lone cover)
+  function spreadOf(p) {
+    if (!twoUp()) return [p];
+    if (coverAlone && p === 1) return [1];
+    const s = coverAlone ? (p % 2 === 0 ? p : p - 1) : (p % 2 === 1 ? p : p - 1);
+    return s + 1 <= N ? [s, s + 1] : [s];
+  }
   function buildPaged() {
     stage.innerHTML = '';
     stage.className = `r-stage paged ${mode}`;
@@ -379,46 +420,67 @@ export async function openReader(root, id, nav) {
     const inner = box.firstChild;
     let zoom = 1;
     let shownPage = 0;
-    let pageWrap = null;
     let seq = 0;
+
+    let shownPages = [];
+    const wraps = new Map(); // page -> its element on screen
 
     async function show(p, keepZoom = false) {
       if (!keepZoom) zoom = 1;
       const mySeq = ++seq;
-      const page = await getPage(p);
+      const list = spreadOf(p);
+      setCurrent(list[0], list[list.length - 1]);
+      const pages = await Promise.all(list.map(getPage));
       if (mySeq !== seq || paged !== state) return;
-      const vp = page.getViewport({ scale: 1 });
+      const vps = pages.map(pg => pg.getViewport({ scale: 1 }));
       const W = box.clientWidth, H = box.clientHeight;
-      const fit = Math.min(W / vp.width, H / vp.height);
-      const cssW = vp.width * fit * zoom;
-      const canvas = document.createElement('canvas');
-      await queueRender(() => renderPageToCanvas(page, canvas, cssW));
-      if (mySeq !== seq || paged !== state) { canvas.width = canvas.height = 0; return; }
-      const wrap = h(`<div class="p-page" data-page="${p}"></div>`);
-      wrap.style.width = `${cssW}px`;
-      wrap.style.height = `${vp.height * fit * zoom}px`;
-      wrap.appendChild(canvas);
-      const old = inner.querySelector('.p-page');
+      // same height for both pages, then fit the pair in the window
+      const hRef = Math.max(...vps.map(v => v.height));
+      const widths = vps.map(v => v.width * (hRef / v.height));
+      const fit = Math.min(W / widths.reduce((a, b) => a + b, 0), H / hRef);
+      const row = h(`<div class="p-spread${list.length > 1 ? ' two' : ''}"></div>`);
+      const made = [];
+      for (let i = 0; i < list.length; i++) {
+        const cssW = widths[i] * fit * zoom, cssH = hRef * fit * zoom;
+        const canvas = document.createElement('canvas');
+        await queueRender(() => renderPageToCanvas(pages[i], canvas, cssW));
+        if (mySeq !== seq || paged !== state) { canvas.width = canvas.height = 0; made.forEach(m => { const c = m.querySelector('canvas'); if (c) c.width = c.height = 0; }); return; }
+        const wrap = h(`<div class="p-page" data-page="${list[i]}"></div>`);
+        wrap.style.width = `${cssW}px`;
+        wrap.style.height = `${cssH}px`;
+        wrap.appendChild(canvas);
+        made.push(wrap);
+      }
+      // right-to-left books put the first page on the right
+      (mode === 'rtl' ? [...made].reverse() : made).forEach(w => row.appendChild(w));
+      const old = inner.querySelector('.p-spread');
       if (old) {
-        const oc = old.querySelector('canvas');
-        if (oc) { oc.width = oc.height = 0; }
-        marks.detachPage(+old.dataset.page);
+        old.querySelectorAll('canvas').forEach(c => { c.width = c.height = 0; });
+        shownPages.forEach(n => marks.detachPage(n));
         old.remove();
       }
-      inner.appendChild(wrap);
-      pageWrap = wrap;
+      inner.appendChild(row);
+      wraps.clear();
+      made.forEach((w, i) => wraps.set(list[i], w));
       box.classList.toggle('zoomed', zoom > 1);
-      shownPage = p;
+      shownPages = list;
+      shownPage = list[0];
       if (!keepZoom) { box.scrollTop = 0; box.scrollLeft = mode === 'rtl' ? box.scrollWidth : 0; }
-      // warm up the next page so turning is quick
-      const nxt = p + 1;
+      // warm up the next pages so turning is quick
+      const nxt = list[list.length - 1] + 1;
       if (nxt <= N) getPage(nxt);
-      await marks.attachPage(p, wrap, page, cssW);
+      for (let i = 0; i < list.length; i++) await marks.attachPage(list[i], made[i], pages[i], widths[i] * fit * zoom);
       marks.layout();
     }
 
-    const next = () => { if (current < N) { setCurrent(current + 1); show(current); } else toast('Last page'); };
-    const prev = () => { if (current > 1) { setCurrent(current - 1); show(current); } else toast('First page'); };
+    const next = () => {
+      const after = (shownPages[shownPages.length - 1] || current) + 1;
+      if (after <= N) show(after); else toast('Last page');
+    };
+    const prev = () => {
+      const before = (shownPages[0] || current) - 1;
+      if (before >= 1) show(spreadOf(before)[0]); else toast('First page');
+    };
     const forward = () => (mode === 'rtl' ? prev() : next());   // the right side of the screen
     const backward = () => (mode === 'rtl' ? next() : prev());  // the left side of the screen
 
@@ -464,17 +526,16 @@ export async function openReader(root, id, nav) {
     box.addEventListener('scroll', onBoxScroll, { passive: true });
 
     const state = {
-      goTo(p) { setCurrent(p); show(p); },
-      pageEl(p) { return shownPage === p && pageWrap?.isConnected ? pageWrap : null; },
+      goTo(p) { show(p); },
+      pageEl(p) { const w = wraps.get(p); return w?.isConnected ? w : null; },
       rerender() { if (shownPage) show(current, true); },
       next, prev, forward, backward,
       destroy() {
         stage.removeEventListener('pointerdown', onDown);
         stage.removeEventListener('pointerup', onUp);
         box.removeEventListener('scroll', onBoxScroll);
-        const c = inner.querySelector('canvas');
-        if (c) { c.width = c.height = 0; }
-        if (shownPage) marks.detachPage(shownPage);
+        inner.querySelectorAll('canvas').forEach(c => { c.width = c.height = 0; });
+        shownPages.forEach(n => marks.detachPage(n));
       },
     };
     paged = state;
@@ -511,6 +572,13 @@ export async function openReader(root, id, nav) {
       if (e.key === 'ArrowLeft') paged.backward();
       if (e.key === ' ' || e.key === 'PageDown') paged.next();
       if (e.key === 'PageUp') paged.prev();
+    } else if (vert) {
+      // laptop keys in scroll mode: arrows nudge, space / page keys move a screen
+      const step = { ArrowDown: 80, ArrowUp: -80, PageDown: 0.9, ' ': 0.9, PageUp: -0.9 }[e.key];
+      if (step) {
+        e.preventDefault();
+        stage.scrollBy({ top: Math.abs(step) < 1 ? step * stage.clientHeight * (e.shiftKey ? -1 : 1) : step, behavior: 'smooth' });
+      }
     }
   };
   document.addEventListener('keydown', onKey);
@@ -519,7 +587,7 @@ export async function openReader(root, id, nav) {
   const onResize = () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      if (vert) { const p = current; vert.rerender(); vert.goTo(p); }
+      if (vert && !vert.applyWidth()) vert.rerender();
       if (paged) paged.rerender();
       marks.layout();
     }, 250);
@@ -558,9 +626,28 @@ export async function openReader(root, id, nav) {
         <button data-mode="rtl" class="${mode === 'rtl' ? 'on' : ''}">Pages R→L</button>
       </div>
       <p class="muted tiny">R→L is for manga: tap the left side to go forward.</p>
+      <div class="paged-only" ${mode === 'vertical' ? 'hidden' : ''}>
+        <div class="label">Pages on screen</div>
+        <div class="seg" id="sp">
+          <button data-sp="auto" class="${spreadPref === 'auto' ? 'on' : ''}">Auto</button>
+          <button data-sp="one" class="${spreadPref === 'one' ? 'on' : ''}">One</button>
+          <button data-sp="two" class="${spreadPref === 'two' ? 'on' : ''}">Two</button>
+        </div>
+        <p class="muted tiny">Auto shows two pages side by side when the window is wider than it is tall, like an open book.</p>
+        <label class="switch-row"><span>First page on its own (cover)</span><input type="checkbox" id="cover1" ${coverAlone ? 'checked' : ''}></label>
+      </div>
       <div class="vert-only" ${mode === 'vertical' ? '' : 'hidden'}>
-        <div class="label">Page width <span id="wv">${widthPct}%</span></div>
-        <input type="range" id="w" min="60" max="250" step="10" value="${widthPct}">
+        <div class="label">Page width</div>
+        <div class="seg" id="wm">
+          <button data-wm="auto" class="${widthMode === 'auto' ? 'on' : ''}">Auto</button>
+          <button data-wm="fit" class="${widthMode === 'fit' ? 'on' : ''}">Fit width</button>
+          <button data-wm="custom" class="${widthMode === 'custom' ? 'on' : ''}">Custom</button>
+        </div>
+        <p class="muted tiny">Auto fits the whole page in the window on a laptop or tablet, and fills the width on a phone. It adjusts when you resize the window.</p>
+        <div id="w-custom" ${widthMode === 'custom' ? '' : 'hidden'}>
+          <div class="label">Width <span id="wv">${widthPct}%</span></div>
+          <input type="range" id="w" min="30" max="250" step="5" value="${widthPct}">
+        </div>
         <label class="switch-row"><span>Gap between pages</span><input type="checkbox" id="gap" ${gap ? 'checked' : ''}></label>
       </div>
       <div class="label">Background</div>
@@ -583,6 +670,7 @@ export async function openReader(root, id, nav) {
         saveBook();
         $$('[data-mode]', s.el).forEach(b => b.classList.toggle('on', b.dataset.mode === m));
         $('.vert-only', s.el).hidden = m !== 'vertical';
+        $('.paged-only', s.el).hidden = m === 'vertical';
         build();
       }
       const b = e.target.closest('[data-bg]')?.dataset.bg;
@@ -593,7 +681,23 @@ export async function openReader(root, id, nav) {
     });
     const w = $('#w', s.el);
     w.oninput = () => { $('#wv', s.el).textContent = `${w.value}%`; };
-    w.onchange = () => { widthPct = +w.value; readerPrefs.set('width', widthPct); vert?.setWidth(widthPct); };
+    w.onchange = () => { widthPct = +w.value; readerPrefs.set('width', widthPct); vert?.applyWidth(); };
+    $('#wm', s.el).addEventListener('click', e => {
+      const v = e.target.closest('[data-wm]')?.dataset.wm;
+      if (!v) return;
+      widthMode = v; readerPrefs.set('widthMode', v);
+      $$('#wm button', s.el).forEach(b => b.classList.toggle('on', b.dataset.wm === v));
+      $('#w-custom', s.el).hidden = v !== 'custom';
+      vert?.applyWidth();
+    });
+    $('#sp', s.el).addEventListener('click', e => {
+      const v = e.target.closest('[data-sp]')?.dataset.sp;
+      if (!v) return;
+      spreadPref = v; readerPrefs.set('spread', v);
+      $$('#sp button', s.el).forEach(b => b.classList.toggle('on', b.dataset.sp === v));
+      paged?.goTo(current);
+    });
+    $('#cover1', s.el).onchange = e => { coverAlone = e.target.checked; readerPrefs.set('coverAlone', coverAlone); paged?.goTo(current); };
     $('#gap', s.el).onchange = e => { gap = e.target.checked; readerPrefs.set('gap', gap); applyLook(); };
     $('#go', s.el).onclick = () => { goTo(+$('#goto', s.el).value || 1); s.close(); };
   }
